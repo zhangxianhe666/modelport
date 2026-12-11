@@ -207,15 +207,29 @@ npm run smoke
 
 18 项冒烟测试，不联网（本地 mock 上游），覆盖：OpenAI 入站、配额耗尽降级、显式模型降级、Anthropic 入站与 usage 映射、Gemini 入站、真流式 SSE、Anthropic 流式事件、检测状态区分、密钥加密落盘、模型别名暴露。
 
+## 下载安装
+
+三端安装包随 tag 自动构建，直接到 [Releases](https://github.com/zhangxianhe666/modelport/releases) 下载：
+
+| 平台 | 文件 |
+|---|---|
+| macOS（Apple 芯片） | `ModelPort-0.1.0-mac-arm64.dmg`（或同名 `.zip`） |
+| macOS（Intel） | `ModelPort-0.1.0-mac-x64.dmg`（或同名 `.zip`） |
+| Windows x64 | `ModelPort-0.1.0-win-x64.exe`（NSIS 安装包，可选安装目录） |
+| Linux x64 | `ModelPort-0.1.0-linux-x86_64.AppImage` / `ModelPort-0.1.0-linux-amd64.deb` |
+
+产物自带 Electron 运行时，用户机器无需 Node / Python。macOS 未做公证与签名，首次打开需右键「打开」（或 `xattr -dr com.apple.quarantine /Applications/ModelPort.app`）。
+
 ## 打包
 
 ```bash
 npm install
-npm run pack:mac    # release/ 下产出 dmg + zip
-npm run pack:win    # release/ 下产出 NSIS 安装包
+npm run pack:mac      # release/ 下产出 dmg + zip
+npm run pack:win      # release/ 下产出 NSIS 安装包
+npm run pack:linux    # release/ 下产出 AppImage + deb
 ```
 
-产物自带 Electron 运行时，用户机器无需 Node / Python。macOS 未做公证，首次打开需右键「打开」。
+推一个 `v*` tag 即触发 `.github/workflows/build.yml`：macOS（arm64 + x64）、Windows（x64）、Linux（x64）三端矩阵构建，产物自动挂到对应 Release。本地单平台调试时可直接跑上面的脚本。
 
 > DMG 打包会调用 `hdiutil` 挂载临时卷，若在受限沙箱终端里执行会失败（zip 与 .app 仍会正常产出）；
 > 需要 dmg 时在普通终端里执行 `npx electron-builder --mac dmg`。
