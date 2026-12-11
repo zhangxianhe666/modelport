@@ -1,0 +1,65 @@
+{
+  "name": "modelport",
+  "productName": "ModelPort",
+  "version": "0.1.0",
+  "description": "ModelPort 模型港 — 免费模型聚合网关：一个本地端口，OpenAI / Anthropic / Gemini 三种协议，配额耗尽自动换模型",
+  "main": "electron/main.cjs",
+  "author": "ModelPort",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "server": "node server/index.js",
+    "smoke": "node test/smoke.js ; node test/routing.js ; node test/opencode-tools.js ; node test/opencode-bridge.js ; node test/discover.js",
+    "pack:mac": "electron-builder --mac",
+    "pack:win": "electron-builder --win",
+    "pack:linux": "electron-builder --linux",
+    "test:oc": "node test/opencode-bridge.js",
+    "test:discover": "node test/discover.js",
+    "test:routing": "node test/routing.js",
+    "test:tools": "node test/opencode-tools.js"
+  },
+  "devDependencies": {
+    "electron": "^33.4.11",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "co.modelport.app",
+    "productName": "ModelPort",
+    "artifactName": "ModelPort-${version}-${os}-${arch}.${ext}",
+    "files": [
+      "electron/**",
+      "server/**",
+      "renderer/**",
+      "package.json"
+    ],
+    "directories": {
+      "output": "release"
+    },
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "category": "public.app-category.developer-tools"
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "category": "Development",
+      "maintainer": "ModelPort <zhangxianhe666@users.noreply.github.com>"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "perMachine": false
+    }
+  }
+}
