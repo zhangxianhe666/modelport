@@ -14,6 +14,11 @@ const { callProvider, callOpenAIStream, ProviderError } = require('./adapters');
 const { UNKNOWN_LIMIT_MAX_MS, LOCAL_MAX_MS, DAY_MS } = require('./runtime');
 
 const AUTO_NAMES = new Set(['auto', 'modelport', 'modelport/auto', 'mp/auto', 'free', 'modelport-auto', 'default']);
+/** 新品牌名 fremix/* 与旧名 modelport/* 等价，统一归一化到旧名，老客户端不用改配置 */
+function normalizeModelName(name) {
+  if (typeof name !== 'string') return name;
+  return name.replace(/^fremix\//i, 'modelport/');
+}
 const PROFILE_TAGS = { fast: 'fast', smart: 'reasoning', code: 'code', vision: 'vision' };
 
 /* ------------------------------ 预算默认值 ------------------------------ */
@@ -54,7 +59,7 @@ const KIND_LABEL = {
 
 function detectProfile(name) {
   if (!name) return null;
-  const clean = name.replace(/^(modelport|mp)\//, '');
+  const clean = name.replace(/^(modelport|fremix|mp)\//, '');
   return PROFILE_TAGS[clean] ? clean : null;
 }
 
@@ -262,7 +267,7 @@ class Router {
 
   /** 候选取序：显式模型排首位，其后接全局 auto 链，保证配额耗尽也能继续 */
   _ordered(requested, needs = null) {
-    let list = this.candidates(requested, needs);
+    let list = this.candidates(normalizeModelName(requested), needs);
     // 只要首位是显式指定的模型且开了自动降级，就把全局 auto 链拼在后面。
     // 原来只在候选恰好 1 个时才拼，裸模型 ID 命中多家时反而没有降级链。
     if (this.store.settings().autoFallback && list.length && list[0].explicit) {
@@ -630,4 +635,4 @@ class Router {
   }
 }
 
-module.exports = { Router, AUTO_NAMES, needsOf, capabilitySkip, estimateTokens };
+module.exports = { Router, AUTO_NAMES, normalizeModelName, needsOf, capabilitySkip, estimateTokens };

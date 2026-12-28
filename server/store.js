@@ -2,12 +2,17 @@
 /** 配置存取：密钥加密落盘，其余明文；写入原子替换 + 备份。 */
 const fs = require('fs');
 const path = require('path');
-const { loadMasterKey, encrypt, decrypt } = require('./secure');
+const crypto = require('crypto');
+const { loadMasterKey, encrypt, decrypt, maskKey } = require('./secure');
 
 const DEFAULTS = {
   port: 4310,
   providers: {},
+  // 面板里生成的访问密钥（网关鉴权用，密文落盘）
+  apiKeys: [],
   settings: {
+    // 是否要求调用方在请求里携带访问密钥（默认关闭，本机免配置即用）
+    requireKey: false,
     // 额度耗尽时自动换下一个模型
     autoFallback: true,
     // 未通过检测的供应商是否也参与路由
@@ -40,7 +45,8 @@ class Store {
         ...structuredClone(DEFAULTS),
         ...raw,
         settings: { ...DEFAULTS.settings, ...(raw.settings || {}) },
-        providers: raw.providers || {}
+        providers: raw.providers || {},
+        apiKeys: Array.isArray(raw.apiKeys) ? raw.apiKeys : []
       };
     } catch {
       return structuredClone(DEFAULTS);
@@ -89,7 +95,7 @@ class Store {
 
   settings(patch) {
     if (patch && typeof patch === 'object') {
-      const allowed = ['autoFallback', 'onlyVerified', 'cooldownSec', 'probeTimeoutSec', 'probeOnStart', 'maxAttempts', 'budgetMs'];
+      const allowed = ['autoFallback', 'onlyVerified', 'cooldownSec', 'probeTimeoutSec', 'probeOnStart', 'maxAttempts', 'budgetMs', 'requireKey'];
       for (const k of allowed) {
         if (k in patch) {
           this.data.settings[k] = typeof DEFAULTS.settings[k] === 'boolean'
@@ -100,6 +106,76 @@ class Store {
       this.save();
     }
     return this.data.settings;
+  }
+
+  /* ------------------------------ 访问密钥 ------------------------------ */
+  listKeys() {
+    return (this.data.apiKeys || []).map((k) => ({
+      id: k.id,
+      name: k.name || '',
+      mask: maskKey(decrypt(k.key, this.masterKey)),
+      enabled: k.enabled !== false,
+      createdAt: k.createdAt || 0,
+      lastUsedAt: k.lastUsedAt || 0
+    }));
+  }
+
+  createKey(name) {
+    const plain = 'fmx-' + crypto.randomBytes(18).toString('base64url');
+    const item = {
+      id: crypto.randomBytes(6).toString('hex'),
+      name: String(name || '').trim().slice(0, 40) || '未命名',
+      key: encrypt(plain, this.masterKey),
+      enabled: true,
+      createdAt: Date.now(),
+      lastUsedAt: 0
+    };
+    this.data.apiKeys = [...(this.data.apiKeys || []), item];
+    this.save();
+    return { key: plain, item: this.listKeys().find((k) => k.id === item.id) };
+  }
+
+  removeKey(id) {
+    const list = this.data.apiKeys || [];
+    const next = list.filter((k) => k.id !== id);
+    if (next.length === list.length) return false;
+    this.data.apiKeys = next;
+    this.save();
+    return true;
+  }
+
+  setKeyEnabled(id, enabled) {
+    const k = (this.data.apiKeys || []).find((x) => x.id === id);
+    if (!k) return null;
+    k.enabled = Boolean(enabled);
+    this.save();
+    return this.listKeys().find((x) => x.id === id);
+  }
+
+  revealKey(id) {
+    const k = (this.data.apiKeys || []).find((x) => x.id === id);
+    return k ? decrypt(k.key, this.masterKey) : '';
+  }
+
+  /** 校验调用方携带的 Key，返回命中的启用项；未启用/不存在返回 null */
+  matchKey(plain) {
+    if (!plain) return null;
+    for (const k of this.data.apiKeys || []) {
+      if (k.enabled === false) continue;
+      if (decrypt(k.key, this.masterKey) === plain) return k;
+    }
+    return null;
+  }
+
+  touchKey(id) {
+    const k = (this.data.apiKeys || []).find((x) => x.id === id);
+    if (!k) return;
+    const now = Date.now();
+    // 一分钟内只落盘一次，避免每个请求都写 config.json
+    if (!k.lastUsedAt || now - k.lastUsedAt > 60000) {
+      k.lastUsedAt = now;
+      this.save();
+    }
   }
 
   setPort(port) {

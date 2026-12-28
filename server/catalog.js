@@ -156,7 +156,7 @@ const PROVIDERS = [
     keyHint: '内置桥无需 Key',
     keyOptional: true,
     freeNote: '自动准备 OpenCode 运行时，白拿 Zen 免费模型，无需注册与 Key',
-    caveat: '免费模型只对 OpenCode 自己开放，所以桥在后台起一个 opencode serve 代取，这里不需要填 Key。本机没有 OpenCode 时会问你要不要准备一份运行时（约 60–170MB，只装进 ModelPort 的数据目录）。',
+    caveat: '免费模型只对 OpenCode 自己开放，所以桥在后台起一个 opencode serve 代取，这里不需要填 Key。本机没有 OpenCode 时会问你要不要准备一份运行时（约 60–170MB，只装进 Fremix 的数据目录）。',
     tier: '内置桥 · 免 Key',
     // 模型清单在运行时从桥里动态填充
     models: [],

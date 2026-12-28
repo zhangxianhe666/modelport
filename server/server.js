@@ -7,7 +7,7 @@ const crypto = require('crypto');
 const { PROVIDERS, getProvider, allModels } = require('./catalog');
 const { Store } = require('./store');
 const { Runtime } = require('./runtime');
-const { Router } = require('./router');
+const { Router, normalizeModelName } = require('./router');
 const T = require('./translate');
 
 const APP_VERSION = require('../package.json').version;
@@ -45,8 +45,37 @@ function readBody(req, limit = 8 * 1024 * 1024) {
   });
 }
 
-function openAIErrorBody(message, type = 'modelport_error', code = null) {
+function openAIErrorBody(message, type = 'fremix_error', code = null) {
   return { error: { message, type, code, param: null } };
+}
+
+/** 客户端带来的访问密钥：OpenAI 用 Bearer，Anthropic 用 x-api-key，Gemini 用 x-goog-api-key 或 ?key= */
+function clientKeyFrom(req, url) {
+  const auth = String(req.headers.authorization || '');
+  const bearer = /^Bearer\s+/i.test(auth) ? auth.replace(/^Bearer\s+/i, '').trim() : '';
+  return bearer
+    || String(req.headers['x-api-key'] || '').trim()
+    || String(req.headers['x-goog-api-key'] || '').trim()
+    || String(url.searchParams.get('key') || '').trim();
+}
+
+function authFailBody(p, message) {
+  if (p === '/v1/messages') return { type: 'error', error: { type: 'authentication_error', message } };
+  if (p.startsWith('/v1beta')) return { error: { code: 401, message, status: 'UNAUTHENTICATED' } };
+  return openAIErrorBody(message, 'authentication_error', 'invalid_api_key');
+}
+
+function routeHeaders(out, extra = {}) {
+  const n = String(out.attempts?.length ?? 0);
+  return {
+    'X-Fremix-Provider': out.provider,
+    'X-Fremix-Model': out.model,
+    'X-Fremix-Attempts': n,
+    'X-ModelPort-Provider': out.provider,
+    'X-ModelPort-Model': out.model,
+    'X-ModelPort-Attempts': n,
+    ...extra
+  };
 }
 
 function createApp({ dataDir, port, safeStorage, host = '127.0.0.1' } = {}) {
@@ -71,7 +100,7 @@ function createApp({ dataDir, port, safeStorage, host = '127.0.0.1' } = {}) {
       res.writeHead(204, {
         'Access-Control-Allow-Origin': '*',
         'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-api-key, x-goog-api-key, anthropic-version',
-        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS'
+        'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS'
       });
       return res.end();
     }
@@ -84,9 +113,12 @@ function createApp({ dataDir, port, safeStorage, host = '127.0.0.1' } = {}) {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
         return res.end(html);
       }
-      if (method === 'GET' && (p === '/style.css' || p === '/app.js')) {
+      if (method === 'GET' && /^\/(style\.css|app\.js|logo\.png|favicon\.png)$/.test(p)) {
         const file = path.join(__dirname, '..', 'renderer', p.slice(1));
-        const type = p.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8';
+        const type = p.endsWith('.css') ? 'text/css; charset=utf-8'
+          : p.endsWith('.js') ? 'text/javascript; charset=utf-8'
+          : p.endsWith('.svg') ? 'image/svg+xml'
+          : 'image/png';
         res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store' });
         return res.end(fs.readFileSync(file));
       }
@@ -125,7 +157,9 @@ function createApp({ dataDir, port, safeStorage, host = '127.0.0.1' } = {}) {
               gemini: `http://127.0.0.1:${realPort}`,
               local: `http://127.0.0.1:${realPort}`
             },
-            aggregate: { chat: 'modelport/auto', fast: 'modelport/fast', smart: 'modelport/smart' },
+            aggregate: { chat: 'fremix/auto', fast: 'fremix/fast', smart: 'fremix/smart' },
+            keys: store.listKeys(),
+            auth: { requireKey: Boolean(store.settings().requireKey) },
             models: allModels(),
             logs: runtime.logs.slice(-80)
           });
@@ -188,9 +222,34 @@ function createApp({ dataDir, port, safeStorage, host = '127.0.0.1' } = {}) {
           const body = await readBody(req);
           return json(res, 200, { ok: true, settings: store.settings(body) });
         }
+        /* ------------------------- 访问密钥管理 ------------------------- */
+        if (method === 'POST' && p === '/api/keys') {
+          const body = await readBody(req).catch(() => ({}));
+          const made = store.createKey(body.name);
+          runtime.log(`已生成访问密钥「${made.item.name}」（${made.item.mask}）`);
+          return json(res, 200, { ok: true, key: made.key, item: made.item, keys: store.listKeys() });
+        }
+        if (method === 'POST' && /^\/api\/keys\/[^/]+\/reveal$/.test(p)) {
+          const id = p.split('/')[3];
+          const key = store.revealKey(id);
+          if (!key) return json(res, 404, { error: '密钥不存在' });
+          return json(res, 200, { ok: true, key });
+        }
+        if (method === 'POST' && /^\/api\/keys\/[^/]+$/.test(p)) {
+          const id = p.split('/')[3];
+          const body = await readBody(req).catch(() => ({}));
+          const item = store.setKeyEnabled(id, body.enabled !== false);
+          if (!item) return json(res, 404, { error: '密钥不存在' });
+          return json(res, 200, { ok: true, item, keys: store.listKeys() });
+        }
+        if (method === 'DELETE' && /^\/api\/keys\/[^/]+$/.test(p)) {
+          const id = p.split('/')[3];
+          if (!store.removeKey(id)) return json(res, 404, { error: '密钥不存在' });
+          return json(res, 200, { ok: true, keys: store.listKeys() });
+        }
         if (method === 'POST' && p === '/api/playground') {
           const body = await readBody(req);
-          const model = body.model || 'modelport/auto';
+          const model = normalizeModelName(body.model || 'fremix/auto');
           try {
             const out = await router.dispatch({
               model,
@@ -215,14 +274,34 @@ function createApp({ dataDir, port, safeStorage, host = '127.0.0.1' } = {}) {
         return json(res, 404, { error: '未知接口' });
       }
 
+      /* ----------------------- 客户端访问密钥校验 ----------------------- */
+      /* 面板只把 requireKey 打开后才校验；关闭时本机任何程序可直接调用 */
+      if (store.settings().requireKey && (p.startsWith('/v1') || p.startsWith('/v1beta'))) {
+        const plain = clientKeyFrom(req, url);
+        const hit = plain ? store.matchKey(plain) : null;
+        if (!hit) {
+          const msg = '访问密钥无效或已停用：请到 Fremix 面板「统一 API → 访问密钥」复制正确的 Key';
+          return json(res, 401, authFailBody(p, msg));
+        }
+        store.touchKey(hit.id);
+      }
+
       /* ----------------------- OpenAI 兼容协议 ----------------------- */
       if (method === 'GET' && (p === '/v1/models' || p === '/v1/models/')) {
-        const data = [
-          { id: 'modelport/auto', object: 'model', owned_by: 'modelport', created: 0, description: '自动选最可用的模型并自动降级' },
-          { id: 'modelport/fast', object: 'model', owned_by: 'modelport', created: 0 },
-          { id: 'modelport/smart', object: 'model', owned_by: 'modelport', created: 0 },
-          { id: 'modelport/code', object: 'model', owned_by: 'modelport', created: 0 }
+        const aliases = [
+          ['auto', '自动选最可用的模型并自动降级'],
+          ['fast', '低延迟优先'],
+          ['smart', '推理更强'],
+          ['code', '代码任务优先']
         ];
+        const data = [];
+        for (const [name, description] of aliases) {
+          data.push({ id: `fremix/${name}`, object: 'model', owned_by: 'fremix', created: 0, description });
+        }
+        // 兼容旧客户端里写着的 modelport/* 名字
+        for (const [name, description] of aliases) {
+          data.push({ id: `modelport/${name}`, object: 'model', owned_by: 'fremix', created: 0, description });
+        }
         for (const m of allModels()) {
           data.push({ id: m.full, object: 'model', owned_by: m.provider, created: 0, label: m.label, context_length: m.ctx });
         }
@@ -235,20 +314,17 @@ function createApp({ dataDir, port, safeStorage, host = '127.0.0.1' } = {}) {
           return json(res, 400, openAIErrorBody('messages 不能为空', 'invalid_request_error'));
         }
         const wantStream = Boolean(body.stream);
-        const canonical = { ...body, model: body.model || 'modelport/auto' };
+        const canonical = { ...body, model: normalizeModelName(body.model || 'fremix/auto') };
 
         if (wantStream) {
           try {
             const out = await router.dispatchStream(canonical, { timeoutMs: Number(body.timeout) || 120000 });
-            const headers = {
+            const headers = routeHeaders(out, {
               'Content-Type': 'text/event-stream; charset=utf-8',
               'Cache-Control': 'no-cache, no-transform',
               Connection: 'keep-alive',
-              'X-ModelPort-Provider': out.provider,
-              'X-ModelPort-Model': out.model,
-              'X-ModelPort-Attempts': String(out.attempts.length),
               'Access-Control-Allow-Origin': '*'
-            };
+            });
             if (out.mode === 'raw') {
               res.writeHead(200, headers);
               await out.pipe(res);
@@ -267,11 +343,7 @@ function createApp({ dataDir, port, safeStorage, host = '127.0.0.1' } = {}) {
         try {
           const out = await router.dispatch(canonical, { timeoutMs: 120000 });
           const resp = { ...out.response, model: out.model };
-          return json(res, 200, resp, {
-            'X-ModelPort-Provider': out.provider,
-            'X-ModelPort-Model': out.model,
-            'X-ModelPort-Attempts': String(out.attempts.length)
-          });
+          return json(res, 200, resp, routeHeaders(out));
         } catch (e) {
           return json(res, e.status || 502, {
             ...openAIErrorBody(e.message, 'upstream_error'),
@@ -284,24 +356,20 @@ function createApp({ dataDir, port, safeStorage, host = '127.0.0.1' } = {}) {
       if (method === 'POST' && p === '/v1/messages') {
         const body = await readBody(req);
         const canonical = T.anthropicRequestToOpenAI(body);
+        canonical.model = normalizeModelName(canonical.model || body.model || 'fremix/auto');
         const wantStream = Boolean(body.stream);
         try {
           const out = await router.dispatch(canonical, { timeoutMs: 120000 });
           const anthropic = T.openAIToAnthropic(out.response, out.model);
           if (wantStream) {
-            res.writeHead(200, {
+            res.writeHead(200, routeHeaders(out, {
               'Content-Type': 'text/event-stream; charset=utf-8',
               'Cache-Control': 'no-cache, no-transform',
-              'X-ModelPort-Provider': out.provider,
-              'X-ModelPort-Model': out.model,
               'Access-Control-Allow-Origin': '*'
-            });
+            }));
             return res.end(T.anthropicStreamEvents(out.response, out.model).join(''));
           }
-          return json(res, 200, anthropic, {
-            'X-ModelPort-Provider': out.provider,
-            'X-ModelPort-Model': out.model
-          });
+          return json(res, 200, anthropic, routeHeaders(out));
         } catch (e) {
           return json(res, e.status || 502, {
             type: 'error',
@@ -314,13 +382,10 @@ function createApp({ dataDir, port, safeStorage, host = '127.0.0.1' } = {}) {
       if (method === 'POST' && /^\/v1beta\/models\/.+:generateContent$/.test(p)) {
         const model = decodeURIComponent(p.replace('/v1beta/models/', '').replace(':generateContent', ''));
         const body = await readBody(req);
-        const canonical = T.geminiRequestToOpenAI(body, model || 'modelport/auto');
+        const canonical = T.geminiRequestToOpenAI(body, normalizeModelName(model || 'fremix/auto'));
         try {
           const out = await router.dispatch(canonical, { timeoutMs: 120000 });
-          return json(res, 200, T.openAIToGemini(out.response, out.model), {
-            'X-ModelPort-Provider': out.provider,
-            'X-ModelPort-Model': out.model
-          });
+          return json(res, 200, T.openAIToGemini(out.response, out.model), routeHeaders(out));
         } catch (e) {
           return json(res, e.status || 502, { error: { code: e.status || 502, message: e.message, status: 'UNAVAILABLE' } });
         }
@@ -329,16 +394,14 @@ function createApp({ dataDir, port, safeStorage, host = '127.0.0.1' } = {}) {
       if (method === 'POST' && /^\/v1beta\/models\/.+:streamGenerateContent$/.test(p)) {
         const model = decodeURIComponent(p.replace('/v1beta/models/', '').replace(':streamGenerateContent', ''));
         const body = await readBody(req);
-        const canonical = T.geminiRequestToOpenAI(body, model || 'modelport/auto');
+        const canonical = T.geminiRequestToOpenAI(body, normalizeModelName(model || 'fremix/auto'));
         try {
           const out = await router.dispatch(canonical, { timeoutMs: 120000 });
-          res.writeHead(200, {
+          res.writeHead(200, routeHeaders(out, {
             'Content-Type': 'text/event-stream; charset=utf-8',
             'Cache-Control': 'no-cache, no-transform',
-            'X-ModelPort-Provider': out.provider,
-            'X-ModelPort-Model': out.model,
             'Access-Control-Allow-Origin': '*'
-          });
+          }));
           return res.end(T.geminiStreamChunks(out.response, out.model).join(''));
         } catch (e) {
           return json(res, e.status || 502, { error: { code: e.status || 502, message: e.message } });
@@ -374,7 +437,7 @@ function createApp({ dataDir, port, safeStorage, host = '127.0.0.1' } = {}) {
         server.once('error', reject);
         server.listen(listenPort, listenHost, () => {
           const actual = server.address().port;
-          runtime.log(`ModelPort 已启动：http://${listenHost}:${actual}`);
+          runtime.log(`Fremix 已启动：http://${listenHost}:${actual}`);
           // 先对齐上游免费清单，再自动探测
           (async () => {
             try { await runtime.syncDynamic(); } catch { /* 拉不到就用静态目录 */ }

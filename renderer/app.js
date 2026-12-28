@@ -10,9 +10,9 @@ let probing = false;
 const expanded = new Set();
 
 /* ------------------------------ 基础工具 ------------------------------ */
-async function api(path, body, method = 'POST') {
+async function api(path, body, method) {
   const opt = {
-    method: body === undefined ? 'GET' : method,
+    method: method || (body === undefined ? 'GET' : 'POST'),
     headers: { 'x-mp-token': boot.token, 'Content-Type': 'application/json' }
   };
   if (body !== undefined) opt.body = JSON.stringify(body);
@@ -28,7 +28,7 @@ function toast(text) {
   el.textContent = text;
   el.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove('show'), 1900);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
 }
 
 async function copy(text, label = '已复制') {
@@ -54,6 +54,51 @@ function openExternal(url) {
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+/* ------------------------------ 视图切换 ------------------------------ */
+const VIEW_META = {
+  dashboard: { title: '仪表盘', hint: '实时可用度 · 供应商矩阵 · 协议通道' },
+  models: { title: '模型卡片', hint: '点卡片直达该平台的 Key 页 · 绿色=实测可用 · 灰色=未配置或检测失败' },
+  api: { title: '统一 API', hint: '三套协议同一个端口 · 模型名用 fremix/auto 自动降级 · 可生成访问 Key' },
+  routing: { title: '路由策略', hint: '额度耗尽自动换模型、冷却阶梯与尝试预算' },
+  playground: { title: '试跑', hint: '用一句话验证自动路由与降级' },
+  logs: { title: '运行日志', hint: '网关启动、供应商检测与路由切换记录' }
+};
+let currentView = 'dashboard';
+
+function viewFromHash() {
+  const m = /^#\/([a-z]+)/.exec(location.hash);
+  return m && VIEW_META[m[1]] ? m[1] : null;
+}
+
+function setView(name, { silent = false } = {}) {
+  if (!VIEW_META[name]) name = 'dashboard';
+  if (name === currentView && !silent) return;
+  currentView = name;
+  $$('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.view === name));
+  $$('.view').forEach((v) => v.classList.toggle('active', v.dataset.view === name));
+  // 横向菜单（窄屏）下选中项可能滚出视野，滚回最近位置
+  $('.nav-item.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  $('#viewTitle').textContent = VIEW_META[name].title;
+  $('#viewHint').textContent = VIEW_META[name].hint;
+  const content = $('#content');
+  if (content) content.scrollTop = 0;
+  if (name === 'logs') renderLogs(true);
+  snapNavPill();
+  if (!silent) {
+    const next = name === 'dashboard' ? location.pathname + location.search : `#/${name}`;
+    if (location.hash !== `#/${name}`) history.replaceState(null, '', next);
+  }
+  clearGlow();
+}
+
+/* ------------------------------ 主题切换 ------------------------------ */
+function applyTheme(t) {
+  if (t !== 'light' && t !== 'dark') t = 'dark';
+  document.documentElement.dataset.theme = t;
+  try { localStorage.setItem('fremix-theme', t); } catch { /* noop */ }
+  $$('.theme-seg [data-theme-pick]').forEach((b) => b.classList.toggle('active', b.dataset.themePick === t));
+}
+
 /* ------------------------------ 接入地址 ------------------------------ */
 let urlSig = '';
 function renderUrls() {
@@ -76,6 +121,126 @@ function renderUrls() {
   if (html === urlSig) return;
   urlSig = html;
   $('#urls').innerHTML = html;
+}
+
+/* ------------------------------ 访问密钥 ------------------------------ */
+let keySig = '';
+let newKey = null;          // 刚生成的 Key：{ id, key }，列表里只展示掩码，完整的只展示这一次
+let confirmDeleteId = null;
+let confirmDeleteTimer = null;
+
+function fmtKeyTime(k) {
+  const created = k.createdAt
+    ? new Date(k.createdAt).toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })
+    : '';
+  const used = k.lastUsedAt
+    ? `最近使用 ${new Date(k.lastUsedAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })}`
+    : '尚未使用';
+  return `创建 ${created} · ${used}`;
+}
+
+function renderKeys() {
+  const keys = (state && state.keys) || [];
+  const sig = JSON.stringify([
+    keys.map((k) => [k.id, k.name, k.mask, k.enabled, k.lastUsedAt ? Math.round(k.lastUsedAt / 60000) : 0]),
+    newKey && newKey.id,
+    confirmDeleteId
+  ]);
+  if (sig === keySig) return;
+  keySig = sig;
+
+  $('#newKey').innerHTML = newKey ? `
+    <div class="key-new">
+      <span class="key-new-label">已生成，复制后保存到客户端</span>
+      <code>${esc(newKey.key)}</code>
+      <button class="btn small primary" data-kact="copy-new">复制</button>
+      <button class="btn small ghost" data-kact="close-new">关闭</button>
+    </div>` : '';
+
+  const list = $('#keyList');
+  if (!keys.length) {
+    list.innerHTML = '<div class="key-empty">还没有生成访问密钥。生成一个后，在客户端请求头里带上它（打开上面的开关后才会强制校验）。</div>';
+    return;
+  }
+  list.innerHTML = keys.map((k) => `
+    <div class="key-row ${k.enabled ? '' : 'off'}" data-key-id="${esc(k.id)}">
+      <div class="key-main">
+        <div class="key-name">${esc(k.name)}${k.enabled ? '' : '<span class="key-tag off">已停用</span>'}</div>
+        <div class="key-mask">${esc(k.mask)}</div>
+        <div class="key-time">${esc(fmtKeyTime(k))}</div>
+      </div>
+      <div class="key-actions">
+        <button class="btn small" data-kact="copy">复制</button>
+        <button class="btn small ghost" data-kact="toggle">${k.enabled ? '停用' : '启用'}</button>
+        <button class="btn small ghost${confirmDeleteId === k.id ? ' danger' : ''}" data-kact="del">${confirmDeleteId === k.id ? '再点确认' : '删除'}</button>
+      </div>
+    </div>`).join('');
+}
+
+async function createKey() {
+  const btn = $('#keyCreate');
+  const name = $('#keyName').value.trim();
+  btn.disabled = true;
+  btn.textContent = '生成中…';
+  try {
+    const r = await api('/api/keys', { name });
+    newKey = { id: r.item.id, key: r.key };
+    confirmDeleteId = null;
+    $('#keyName').value = '';
+    await refresh();
+    toast('已生成访问密钥，记得复制保存');
+  } catch (e) {
+    toast(`生成失败：${e.message}`);
+  }
+  btn.disabled = false;
+  btn.textContent = '生成 Key';
+}
+
+async function handleKeyAction(el) {
+  const act = el.dataset.kact;
+  if (act === 'close-new') { newKey = null; renderKeys(); return; }
+  if (act === 'copy-new') { el.textContent = '已复制 ✓'; return copy(newKey?.key || '', '已复制 Key'); }
+
+  const id = el.closest('.key-row')?.dataset.keyId;
+  const k = ((state && state.keys) || []).find((x) => x.id === id);
+  if (!id) return;
+
+  if (act === 'copy') {
+    try {
+      const r = await api(`/api/keys/${id}/reveal`, {});
+      el.textContent = '已复制 ✓';
+      el.classList.add('done');
+      setTimeout(() => { el.textContent = '复制'; el.classList.remove('done'); }, 1300);
+      return copy(r.key, '已复制 Key');
+    } catch (err) {
+      return toast(`读取失败：${err.message}`);
+    }
+  }
+  if (act === 'toggle') {
+    try {
+      await api(`/api/keys/${id}`, { enabled: !(k && k.enabled) });
+      confirmDeleteId = null;
+      await refresh();
+    } catch (err) { toast(`更新失败：${err.message}`); }
+    return;
+  }
+  if (act === 'del') {
+    if (confirmDeleteId !== id) {
+      confirmDeleteId = id;
+      clearTimeout(confirmDeleteTimer);
+      confirmDeleteTimer = setTimeout(() => { confirmDeleteId = null; renderKeys(); }, 4000);
+      renderKeys();
+      return;
+    }
+    clearTimeout(confirmDeleteTimer);
+    confirmDeleteId = null;
+    try {
+      await api(`/api/keys/${id}`, undefined, 'DELETE');
+      if (newKey && newKey.id === id) newKey = null;
+      toast('已删除访问密钥');
+      await refresh();
+    } catch (err) { toast(`删除失败：${err.message}`); }
+  }
 }
 
 /* -------------------------------- 卡片 -------------------------------- */
@@ -109,7 +274,7 @@ function bridgeHTML(p) {
   const b = p.bridge;
   const modeText = b.mode === 'ferry' ? '复用本机 OC Ferry'
     : b.mode === 'external' ? '复用已运行的 opencode'
-    : b.mode === 'managed' ? 'ModelPort 托管'
+    : b.mode === 'managed' ? 'Fremix 内置托管'
     : '未启动';
   const stateText = b.state === 'running' ? `运行中 · ${modeText}` : b.state === 'starting' ? '启动中…' : b.state === 'error' ? '异常' : '已停止';
   const inst = b.install;
@@ -123,7 +288,7 @@ function bridgeHTML(p) {
       <span class="bridge-state ${b.state}">${esc(stateText)}</span>
       ${b.baseUrl ? `<code>${esc(b.baseUrl)}</code>` : ''}
     </div>
-    ${b.error && b.error !== 'NO_RUNTIME' ? `<div class="tip" style="color:#b42318">${esc(String(b.error).slice(0, 160))}</div>` : ''}
+    ${b.error && b.error !== 'NO_RUNTIME' ? `<div class="tip danger">${esc(String(b.error).slice(0, 160))}</div>` : ''}
     ${showBar ? `
       <div class="bar"><i style="width:${pct}%"></i></div>
       <div class="tip">${inst.phase === 'download' ? `下载中 ${pct}%` : '解包中…'}</div>` : ''}
@@ -152,7 +317,7 @@ function cardHTML(p, i = 0) {
     : p.message;
   const errLine = p.status === 'error' && faceMsg && !(p.bridge && p.bridge.error === 'NO_RUNTIME')
     ? `<div class="tip ${localUnset ? 'muted' : 'danger'}">${esc(String(faceMsg).slice(0, 160))}</div>` : '';
-  // 内置桥：只有真的缺运行时才算警告，其余是免 Key 的灰字说明，不占黄底
+  // 内置桥：只有真的缺运行时才算警告，其余是免 Key 的说明文字
   const bridgeFace = p.bridge
     ? (p.bridge.error === 'NO_RUNTIME'
       ? { cls: 'caveat', text: '⚠ 需准备运行时（约 60–170MB），免 Key' }
@@ -222,7 +387,7 @@ function detailHTML(p, errLine) {
       ${coolingHTML(p)}
       ${bridgeHTML(p)}
       <div class="model-list">${models || '<span class="model-tag">启动桥后自动发现免费模型</span>'}</div>
-      <div class="tip">接入模型名：<b>opencode/&lt;模型 ID&gt;</b>，或统一用 <b>modelport/auto</b> 交给路由器。</div>
+      <div class="tip">接入模型名：<b>opencode/&lt;模型 ID&gt;</b>，或统一用 <b>fremix/auto</b> 交给路由器。</div>
     </div>`;
   }
   return `
@@ -250,7 +415,7 @@ function detailHTML(p, errLine) {
       <button class="btn ghost" data-act="docs">文档 ↗</button>
     </div>
     <div class="model-list">${models}</div>
-    <div class="tip">接入模型名：<b>${p.id}/&lt;模型 ID&gt;</b>，或统一用 <b>modelport/auto</b> 交给路由器。${p.limits?.rpm ? `限速参考：${p.limits.rpm} RPM${p.limits.rpd ? ` / ${p.limits.rpd} RPD` : ''}` : ''}</div>
+    <div class="tip">接入模型名：<b>${p.id}/&lt;模型 ID&gt;</b>，或统一用 <b>fremix/auto</b> 交给路由器。${p.limits?.rpm ? `限速参考：${p.limits.rpm} RPM${p.limits.rpd ? ` / ${p.limits.rpd} RPD` : ''}` : ''}</div>
   </div>`;
 }
 
@@ -266,6 +431,159 @@ function setCount(text) {
   el.classList.remove('tick');
   void el.offsetWidth;
   el.classList.add('tick');
+}
+
+/* ------------------------------ 仪表盘数据可视化 ------------------------------ */
+const reduceMotion = Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+const GAUGE_C = 2 * Math.PI * 88;   // svg 圆环 r=88 的周长
+
+/** 数字滚动到位（首次直接写入；变化时 600ms 缓动） */
+const numNow = new WeakMap();
+function setNum(el, value, dur = 620) {
+  if (!el) return;
+  const prev = numNow.get(el);
+  if (prev === value) return;
+  numNow.set(el, value);
+  if (prev === undefined || reduceMotion) { el.textContent = String(value); return; }
+  const from = Number(el.textContent) || 0;
+  const t0 = performance.now();
+  cancelAnimationFrame(el.__numRaf || 0);
+  const step = (now) => {
+    const k = Math.min(1, (now - t0) / dur);
+    const e = 1 - Math.pow(1 - k, 3);
+    el.textContent = String(Math.round(from + (value - from) * e));
+    if (k < 1) el.__numRaf = requestAnimationFrame(step);
+  };
+  el.__numRaf = requestAnimationFrame(step);
+}
+
+/* 核心指标磁贴 + 环形可用度 + 顶部小指标：内容不变就不动 DOM */
+let statSig = '';
+function renderStats() {
+  const ps = state.providers;
+  const total = ps.length;
+  const ready = ps.filter((p) => p.status === 'ok').length;
+  const configured = ps.filter((p) => p.hasKey || p.keyOptional).length;
+  const nokey = total - configured;
+  const models = ps.reduce((n, p) => n + (p.models?.length || 0), 0);
+  const readyModels = ps.filter((p) => p.status === 'ok').reduce((n, p) => n + (p.models?.length || 0), 0);
+  const ratio = total ? ready / total : 0;
+  const sig = [ready, total, configured, nokey, models, readyModels].join('|');
+  if (sig !== statSig) {
+    statSig = sig;
+    const set = (k, v) => setNum($(`[data-stat="${k}"]`), v);
+    set('ready', ready);
+    set('configured', configured);
+    set('nokey', nokey);
+    set('models', models);
+    const sub = $('#statReadySub');
+    if (sub) sub.textContent = `共 ${total} 家`;
+    const bars = $$('#stats .stat-bar u');
+    const widths = [
+      total ? ready / total * 100 : 0,
+      total ? configured / total * 100 : 0,
+      total ? nokey / total * 100 : 0,
+      models ? readyModels / models * 100 : 0
+    ];
+    bars.forEach((u, i) => u.style.setProperty('--w', `${Math.round(widths[i] || 0)}%`));
+  }
+  // 环形可用度
+  const arc = $('#gaugeArc');
+  if (arc) arc.style.strokeDashoffset = String(GAUGE_C * (1 - ratio));
+  setNum($('#gaugePct'), Math.round(ratio * 100));
+  const gsub = $('#gaugeSub');
+  if (gsub) gsub.textContent = `${ready} / ${total} 家在线`;
+  const hp = $('#heroPort');
+  if (hp) hp.textContent = state.port ? `:${state.port}` : '--';
+  const hm = $('#heroModels');
+  if (hm) setNum(hm, models);
+}
+
+/* 供应商矩阵 */
+function providerCellClass(p) {
+  if (p.status === 'ok') return 'ok';
+  if (p.status === 'error' && p.hasKey) return 'red';
+  if (p.hasKey || p.keyOptional) return 'blue';
+  return 'gray';
+}
+let matrixSig = '';
+function renderMatrix() {
+  const ps = state.providers;
+  const sig = ps.map((p) => `${p.id}:${providerCellClass(p)}:${p.name}`).join('|');
+  if (sig === matrixSig) return;
+  matrixSig = sig;
+  const grid = $('#pmGrid');
+  if (!grid) return;
+  grid.innerHTML = ps.map((p, i) => `
+    <span class="pm-cell ${providerCellClass(p)}" style="--i:${Math.min(i, 24)}" title="${esc(p.name)} · ${esc(p.vendor || '')}">
+      <i></i><span>${esc(p.name)}</span>
+    </span>`).join('');
+}
+
+/* 状态分布条 */
+let distSig = '';
+function renderDist() {
+  const ps = state.providers;
+  const total = ps.length;
+  let ok = 0, error = 0, keyed = 0, nokey = 0;
+  for (const p of ps) {
+    const cfg = p.hasKey || p.keyOptional;
+    if (p.status === 'ok') ok++;
+    else if (p.status === 'error' && cfg) error++;
+    else if (cfg) keyed++;
+    else nokey++;
+  }
+  const sig = [total, ok, error, keyed, nokey].join('|');
+  if (sig === distSig) return;
+  distSig = sig;
+  const totalEl = $('#distTotal');
+  if (totalEl) totalEl.textContent = `${total} 家`;
+  const seg = (name, n) => {
+    const el = $(`#distBar [data-seg="${name}"]`);
+    if (el) el.style.setProperty('--w', `${total ? (n / total * 100).toFixed(2) : 0}%`);
+  };
+  seg('ok', ok); seg('keyed', keyed); seg('error', error); seg('nokey', nokey);
+  const rows = $('#distRows');
+  if (!rows) return;
+  const pct = (n) => (total ? Math.round(n / total * 100) : 0);
+  rows.innerHTML = [
+    ['ok', '可用', ok],
+    ['keyed', '已配待检测', keyed],
+    ['error', '检测异常', error],
+    ['nokey', '待配置', nokey]
+  ].map(([cls, label, n]) => `<div class="dist-row"><i class="${cls}"></i><span>${label}</span><small>${pct(n)}%</small><b>${n}</b></div>`).join('');
+}
+
+/* 协议通道 */
+let protoSig = '';
+function renderProto() {
+  const u = state.urls || {};
+  const items = [
+    ['openai', 'OpenAI', u.openai],
+    ['anthropic', 'Anthropic', u.anthropic],
+    ['gemini', 'Gemini', u.gemini]
+  ];
+  const sig = items.map((x) => x[2]).join('|') + '|' + state.port;
+  if (sig === protoSig) return;
+  protoSig = sig;
+  const portEl = $('#protoPort');
+  if (portEl) portEl.textContent = `:${state.port}`;
+  const rows = $('#protoRows');
+  if (!rows) return;
+  rows.innerHTML = items.map(([cls, name, url]) => `
+    <div class="proto-row">
+      <span class="badge ${cls}">${name}</span>
+      <code title="${esc(url || '')}">${esc(url || '—')}</code>
+      <span class="signal" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+      <span class="proto-state">就绪</span>
+    </div>`).join('');
+}
+
+function renderDashboard() {
+  renderStats();
+  renderMatrix();
+  renderDist();
+  renderProto();
 }
 
 /* 网格渲染：
@@ -304,13 +622,24 @@ function renderGrid({ animate = false } = {}) {
 }
 
 /* ------------------------------- 渲染整体 ------------------------------- */
-/* 顶栏「N 个可用」：数字滚动到位，比直接跳变更容易注意到 */
+/* 侧栏「N 个可用」：数字滚动到位，比直接跳变更容易注意到 */
 let readyShown = null;
 function renderPill(ready) {
   const pill = $('#runPill');
   const em = pill.querySelector('em');
   pill.classList.add('on');
-  const label = (n) => `运行中 · 127.0.0.1:${state.port} · ${n} 个可用`;
+  pill.title = `网关运行中：http://127.0.0.1:${state.port}`;
+  const sub = `127.0.0.1:${state.port}${state.version ? ` · v${state.version}` : ''}`;
+  const subEl = $('#runSub');
+  if (subEl.textContent !== sub) subEl.textContent = sub;
+
+  const nav = $('#navReady');
+  if (nav.textContent !== String(ready)) {
+    nav.textContent = String(ready);
+    nav.classList.toggle('zero', !ready);
+  }
+
+  const label = (n) => `运行中 · ${n} 个可用`;
   if (readyShown === null || readyShown === ready) {
     readyShown = ready;
     em.textContent = label(ready);
@@ -332,13 +661,13 @@ function renderPill(ready) {
 function render() {
   const ready = state.providers.filter((p) => p.status === 'ok').length;
   renderPill(ready);
-
+  renderDashboard();
   renderUrls();
   renderGrid();
   renderSettings();
-
+  renderKeys();
   renderPlaygroundModels();
-  renderLogs();
+  if (currentView === 'logs') renderLogs();
 }
 
 /* 试跑下拉：随配置变化实时重建（保留当前选中），按可用/已配置分组 */
@@ -357,9 +686,9 @@ function renderPlaygroundModels() {
   const optFor = (p) => p.models.map((m) => `<option value="${p.id}/${esc(m.id)}">${esc(p.name)} · ${esc(m.label)}</option>`).join('');
 
   const groups = [
-    ['自动路由（推荐）', ['<option value="modelport/auto">modelport/auto（自动降级）</option>',
-      '<option value="modelport/fast">modelport/fast（低延迟优先）</option>',
-      '<option value="modelport/smart">modelport/smart（推理更强）</option>'].join('')],
+    ['自动路由（推荐）', ['<option value="fremix/auto">fremix/auto（自动降级）</option>',
+      '<option value="fremix/fast">fremix/fast（低延迟优先）</option>',
+      '<option value="fremix/smart">fremix/smart（推理更强）</option>'].join('')],
     ['已检测可用', ready.map(optFor).join('')],
     ['已配置 · 未检测', configured.map(optFor).join('')]
   ];
@@ -372,7 +701,7 @@ function renderPlaygroundModels() {
   const prev = sel.value;
   sel.innerHTML = html;
   const stillThere = prev && [...sel.options].some((o) => o.value === prev);
-  sel.value = stillThere ? prev : 'modelport/auto';
+  sel.value = stillThere ? prev : 'fremix/auto';
 }
 
 function renderSettings() {
@@ -380,35 +709,34 @@ function renderSettings() {
   $('#setFallback').checked = Boolean(s.autoFallback);
   $('#setVerified').checked = Boolean(s.onlyVerified);
   $('#setProbeOnStart').checked = Boolean(s.probeOnStart);
+  $('#setRequireKey').checked = Boolean(s.requireKey);
   if (document.activeElement !== $('#setCooldown')) $('#setCooldown').value = s.cooldownSec;
+  if (document.activeElement !== $('#setMaxAttempts')) $('#setMaxAttempts').value = s.maxAttempts || 0;
+  if (document.activeElement !== $('#setBudgetMs')) $('#setBudgetMs').value = s.budgetMs || 0;
 }
 
 /* 日志：只在内容变化时重写，新追加的行滑入 */
 let logSig = '';
-function renderLogs() {
-  if ($('#logPanel').classList.contains('hidden')) return;
-  const logs = state.logs || [];
+function renderLogs(force = false) {
+  if (currentView !== 'logs') return;
+  const logs = (state && state.logs) || [];
   const last = logs[logs.length - 1];
   const sig = `${logs.length}:${last ? last.t : 0}:${last ? last.line : ''}`;
-  if (sig === logSig) return;
-  const prevLen = logSig ? Number(logSig.split(':')[0]) : logs.length;
+  if (!force && sig === logSig) return;
+  const prevLen = logSig && !force ? Number(logSig.split(':')[0]) : logs.length;
   logSig = sig;
-  $('#logs').innerHTML = logs.map((l, i) => {
-    const t = new Date(l.t).toLocaleTimeString('zh-CN', { hour12: false });
-    return `<div class="${l.level}${i >= prevLen ? ' new' : ''}"><span class="time">${t}</span>${esc(l.line)}</div>`;
-  }).join('') || '<div class="time">暂无日志</div>';
   const el = $('#logs');
+  el.innerHTML = logs.map((l, i) => {
+    const t = new Date(l.t).toLocaleTimeString('zh-CN', { hour12: false });
+    return `<div class="${esc(l.level)}${i >= prevLen ? ' new' : ''}"><span class="time">${t}</span>${esc(l.line)}</div>`;
+  }).join('') || '<div class="time">暂无日志</div>';
   el.scrollTop = el.scrollHeight;
 }
 
 /* ------------------------------- 交互 ------------------------------- */
-function keepFocus(action) {
+function keepFocus() {
   const active = document.activeElement;
-  if (active && active.tagName === 'INPUT' && active.closest('.card')) {
-    // 输入中不打断用户
-    if (action !== 'save') return true;
-  }
-  return false;
+  return Boolean(active && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName));
 }
 
 async function refresh({ silent = true } = {}) {
@@ -473,7 +801,7 @@ async function probeOne(id, btn) {
   if (btn) { btn.disabled = true; btn.textContent = '检测中…'; }
   try {
     const r = await api(`/api/provider/${id}/probe`, {});
-    toast(r.ok ? `✅ ${id} 可用 · ${r.result.latency}ms` : `❌ ${id}：${r.result.message?.slice(0, 80) || '不可用'}`);
+    toast(r.ok ? `可用：${id} · ${r.result.latency}ms` : `不可用：${id} · ${r.result.message?.slice(0, 80) || ''}`);
   } catch (e) {
     toast(`检测失败：${e.message}`);
   }
@@ -501,7 +829,6 @@ async function probeAll() {
 
 async function saveProvider(card, btn) {
   const id = card.dataset.id;
-  const p = state.providers.find((x) => x.id === id);
   const keyEl = $(`#key-${id}`);
   const baseEl = $(`#base-${id}`);
   const acctEl = $(`#acct-${id}`);
@@ -530,6 +857,15 @@ async function saveProvider(card, btn) {
 
 /* 事件委托 */
 document.addEventListener('click', async (e) => {
+  const themeBtn = e.target.closest('[data-theme-pick]');
+  if (themeBtn) return applyTheme(themeBtn.dataset.themePick);
+
+  const navBtn = e.target.closest('.nav-item[data-view]');
+  if (navBtn) return setView(navBtn.dataset.view);
+
+  const kactEl = e.target.closest('[data-kact]');
+  if (kactEl) { e.stopPropagation(); return handleKeyAction(kactEl); }
+
   const actEl = e.target.closest('[data-act]');
   if (actEl) {
     const card = actEl.closest('.card');
@@ -573,12 +909,6 @@ document.addEventListener('click', async (e) => {
 });
 
 $('#probeAll').addEventListener('click', probeAll);
-
-$('#toggleLogs').addEventListener('click', () => {
-  $('#logPanel').classList.toggle('hidden');
-  renderLogs();
-});
-
 $('#logRefresh').addEventListener('click', () => refresh());
 
 $('#filters').addEventListener('click', (e) => {
@@ -600,12 +930,44 @@ for (const [id, key] of [['#setFallback', 'autoFallback'], ['#setVerified', 'onl
   });
 }
 
+$('#setRequireKey').addEventListener('change', async (e) => {
+  const on = e.target.checked;
+  try {
+    await api('/api/settings', { requireKey: on });
+    state.settings.requireKey = on;
+    if (state.auth) state.auth.requireKey = on;
+    toast(on ? '已开启：请求必须携带访问 Key' : '已关闭：本机可直接调用');
+  } catch (err) {
+    e.target.checked = !on;
+    toast(`更新失败：${err.message}`);
+  }
+});
+
 $('#setCooldown').addEventListener('change', async (e) => {
   const v = Math.max(10, Math.min(3600, Number(e.target.value) || 60));
   e.target.value = v;
   await api('/api/settings', { cooldownSec: v }).catch((err) => toast(err.message));
   state.settings.cooldownSec = v;
 });
+
+$('#setMaxAttempts').addEventListener('change', async (e) => {
+  const v = Math.max(0, Math.min(64, Math.round(Number(e.target.value) || 0)));
+  e.target.value = v;
+  await api('/api/settings', { maxAttempts: v }).catch((err) => toast(err.message));
+  state.settings.maxAttempts = v;
+  toast(v ? `最多尝试 ${v} 个候选` : '尝试次数恢复默认（12）');
+});
+
+$('#setBudgetMs').addEventListener('change', async (e) => {
+  const v = Math.max(0, Math.min(300000, Math.round(Number(e.target.value) || 0)));
+  e.target.value = v;
+  await api('/api/settings', { budgetMs: v }).catch((err) => toast(err.message));
+  state.settings.budgetMs = v;
+  toast(v ? `单次时间预算 ${Math.round(v / 1000)} 秒` : '时间预算恢复默认（45 秒）');
+});
+
+$('#keyCreate').addEventListener('click', createKey);
+$('#keyName').addEventListener('keydown', (e) => { if (e.key === 'Enter') createKey(); });
 
 $('#pgRun').addEventListener('click', async () => {
   const btn = $('#pgRun');
@@ -649,6 +1011,7 @@ let glowRaf = 0;
 let glowEvt = null;
 const gridEl = $('#grid');
 const urlsEl = $('#urls');
+const contentEl = $('#content');
 const glowNow = new WeakMap();   // 卡片 → 当前亮度（用于缓动）
 const HOVER_PAD = 4;             // 命中区外扩，容忍抬起位移
 
@@ -728,15 +1091,163 @@ gridEl.addEventListener('mousemove', (e) => { glowEvt = e; scheduleGlow(); });
 gridEl.addEventListener('mouseleave', clearGlow);
 urlsEl.addEventListener('mousemove', (e) => { glowEvt = e; scheduleGlow(); });
 urlsEl.addEventListener('mouseleave', clearGlow);
-// 页面滚动 / 窗口缩放后布局变了，重新算一次
-addEventListener('scroll', scheduleGlow, { passive: true });
+// 内容滚动 / 窗口缩放后布局变了，重新算一次
+contentEl.addEventListener('scroll', scheduleGlow, { passive: true });
 addEventListener('resize', scheduleGlow);
+
+/* ------------------------------ 侧栏磁吸菜单 ------------------------------ */
+/* 选中滑块：弹簧式跟随当前项，指针靠近时被「吸」过去，切换时带一点回弹；
+   每个菜单项也朝指针方向轻微吸附最多 5px。offsetLeft/Top 取布局坐标，不受 transform 影响。 */
+const navEl = $('#nav');
+const navPill = $('#navPill');
+const navItems = $$('.nav-item', navEl);
+let navPointer = null;
+let pillCur = null;
+let pillVel = { x: 0, y: 0, w: 0, h: 0 };
+let pillRaf = 0;
+const magState = new WeakMap();
+let magRaf = 0;
+
+function navActiveItem() {
+  return navEl.querySelector('.nav-item.active') || navItems[0];
+}
+
+function pillBase() {
+  const a = navActiveItem();
+  if (!a) return null;
+  return { x: a.offsetLeft, y: a.offsetTop, w: a.offsetWidth, h: a.offsetHeight };
+}
+
+function pillTarget() {
+  const base = pillBase();
+  if (!base) return null;
+  if (!navPointer || reduceMotion) return base;
+  const dx = navPointer.x - (base.x + base.w / 2);
+  const dy = navPointer.y - (base.y + base.h / 2);
+  const dist = Math.hypot(dx, dy);
+  const pull = Math.max(0, 1 - dist / 260) * 0.42;
+  // 磁吸偏移上限 14 / 16px：指针悬在相邻菜单上时滑块会先被吸过去一半
+  return {
+    x: base.x + Math.max(-14, Math.min(14, dx * pull * 0.55)),
+    y: base.y + Math.max(-16, Math.min(16, dy * pull)),
+    w: base.w,
+    h: base.h
+  };
+}
+
+function applyPill() {
+  if (!pillCur || !navPill) return;
+  navPill.style.width = `${pillCur.w}px`;
+  navPill.style.height = `${pillCur.h}px`;
+  navPill.style.transform = `translate3d(${pillCur.x.toFixed(2)}px, ${pillCur.y.toFixed(2)}px, 0)`;
+}
+
+function stepPill() {
+  const t = pillTarget();
+  if (!t) { pillRaf = 0; return; }
+  if (!pillCur || reduceMotion) {
+    pillCur = { ...t };
+    applyPill();
+    pillRaf = 0;
+    return;
+  }
+  // 弹簧积分：快速吸过去 + 轻微回弹（阻尼比约 0.63）
+  const K = 0.2, D = 0.58;
+  let moving = false;
+  for (const k of ['x', 'y', 'w', 'h']) {
+    pillVel[k] = (pillVel[k] + (t[k] - pillCur[k]) * K) * D;
+    pillCur[k] += pillVel[k];
+    if (Math.abs(pillVel[k]) > 0.03 || Math.abs(t[k] - pillCur[k]) > 0.15) moving = true;
+  }
+  if (!moving) { pillCur = { ...t }; pillVel = { x: 0, y: 0, w: 0, h: 0 }; }
+  applyPill();
+  pillRaf = moving ? requestAnimationFrame(stepPill) : 0;
+}
+
+function kickPill() {
+  if (!pillRaf) pillRaf = requestAnimationFrame(stepPill);
+}
+
+/** 切换视图后让滑块弹向新的选中项（中途再次切换会从当前位置继续弹） */
+function snapNavPill() {
+  if (!navPill) return;
+  if (!pillCur) { pillCur = pillBase(); applyPill(); }
+  kickPill();
+}
+
+function stepMagnet() {
+  let moving = false;
+  for (const it of navItems) {
+    const st = magState.get(it) || { x: 0, y: 0, tx: 0, ty: 0 };
+    magState.set(it, st);
+    st.x += (st.tx - st.x) * 0.22;
+    st.y += (st.ty - st.y) * 0.22;
+    if (Math.abs(st.tx - st.x) < 0.04) st.x = st.tx;
+    if (Math.abs(st.ty - st.y) < 0.04) st.y = st.ty;
+    if (st.x !== st.tx || st.y !== st.ty) moving = true;
+    const tr = (st.x === 0 && st.y === 0) ? '' : `translate3d(${st.x.toFixed(2)}px, ${st.y.toFixed(2)}px, 0)`;
+    if (it.style.transform !== tr) it.style.transform = tr;
+  }
+  magRaf = moving ? requestAnimationFrame(stepMagnet) : 0;
+}
+function kickMagnet() { if (!magRaf) magRaf = requestAnimationFrame(stepMagnet); }
+
+function aimMagnet() {
+  if (!navPointer) return;
+  for (const it of navItems) {
+    const cx = it.offsetLeft + it.offsetWidth / 2;
+    const cy = it.offsetTop + it.offsetHeight / 2;
+    const dx = navPointer.x - cx;
+    const dy = navPointer.y - cy;
+    const dist = Math.hypot(dx, dy);
+    const pull = Math.max(0, 1 - dist / 150);
+    const st = magState.get(it) || { x: 0, y: 0, tx: 0, ty: 0 };
+    st.tx = Math.max(-5, Math.min(5, dx * 0.14 * pull));
+    st.ty = Math.max(-4, Math.min(4, dy * 0.16 * pull));
+    magState.set(it, st);
+  }
+  kickMagnet();
+}
+
+function initNavMagnet() {
+  if (!navEl || !navPill) return;
+  pillCur = pillBase();
+  applyPill();
+  if (reduceMotion) return;
+  navEl.addEventListener('pointermove', (e) => {
+    if (e.pointerType === 'touch') return;
+    const r = navEl.getBoundingClientRect();
+    navPointer = {
+      x: e.clientX - r.left + navEl.scrollLeft,
+      y: e.clientY - r.top + navEl.scrollTop
+    };
+    aimMagnet();
+    kickPill();
+  });
+  navEl.addEventListener('pointerleave', () => {
+    navPointer = null;
+    for (const it of navItems) {
+      const st = magState.get(it) || { x: 0, y: 0, tx: 0, ty: 0 };
+      st.tx = 0; st.ty = 0;
+      magState.set(it, st);
+    }
+    kickMagnet();
+    kickPill();
+  });
+  addEventListener('resize', () => { kickPill(); kickMagnet(); });
+  // 字体 / 布局稳定后再校准一次
+  requestAnimationFrame(() => { if (!navPointer) { pillCur = pillBase(); applyPill(); } });
+}
 
 /* 启动 */
 (async function init() {
+  applyTheme(document.documentElement.dataset.theme);
+  initNavMagnet();
   // 支持 #expand=groq 直接展开某个供应商，方便分享定位
   const m = /^#expand=(.+)$/.exec(location.hash);
   if (m) expanded.add(m[1]);
+  const hv = viewFromHash();
+  if (hv) setView(hv, { silent: true });
   await refresh({ silent: false });
   // 入场动画播完就摘掉 boot，之后的刷新不再重播
   setTimeout(() => document.documentElement.classList.remove('boot'), 1800);

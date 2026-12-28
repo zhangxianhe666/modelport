@@ -1,10 +1,10 @@
 {
-  "name": "modelport",
-  "productName": "ModelPort",
-  "version": "0.1.0",
-  "description": "ModelPort 模型港 — 免费模型聚合网关：一个本地端口，OpenAI / Anthropic / Gemini 三种协议，配额耗尽自动换模型",
+  "name": "fremix",
+  "productName": "Fremix",
+  "version": "2.0.0",
+  "description": "Fremix — 免费用全球高质量大模型：一个本地端口，OpenAI / Anthropic / Gemini 三套协议，额度耗尽自动换模型",
   "main": "electron/main.cjs",
-  "author": "ModelPort",
+  "author": "Fremix",
   "license": "MIT",
   "private": true,
   "scripts": {
@@ -24,9 +24,9 @@
     "electron-builder": "^25.1.8"
   },
   "build": {
-    "appId": "co.modelport.app",
-    "productName": "ModelPort",
-    "artifactName": "ModelPort-${version}-${os}-${arch}.${ext}",
+    "appId": "co.fremix.app",
+    "productName": "Fremix",
+    "artifactName": "Fremix-${version}-${os}-${arch}.${ext}",
     "files": [
       "electron/**",
       "server/**",
@@ -54,7 +54,7 @@
         "deb"
       ],
       "category": "Development",
-      "maintainer": "ModelPort <zhangxianhe666@users.noreply.github.com>"
+      "maintainer": "Fremix <zhangxianhe666@users.noreply.github.com>"
     },
     "nsis": {
       "oneClick": false,

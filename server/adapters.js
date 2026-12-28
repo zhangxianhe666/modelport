@@ -166,7 +166,7 @@ async function callOpenAI(provider, cfg, key, req, timeoutMs) {
   if (key) headers.Authorization = `Bearer ${key}`;
   if (provider.id === 'openrouter') {
     headers['HTTP-Referer'] = 'https://github.com/modelport';
-    headers['X-Title'] = 'ModelPort';
+    headers['X-Title'] = 'Fremix';
   }
 
   let res;
@@ -283,7 +283,7 @@ async function callOpenAIStream(provider, cfg, key, req, timeoutMs) {
   if (key) headers.Authorization = `Bearer ${key}`;
   if (provider.id === 'openrouter') {
     headers['HTTP-Referer'] = 'https://github.com/modelport';
-    headers['X-Title'] = 'ModelPort';
+    headers['X-Title'] = 'Fremix';
   }
   let res;
   try {

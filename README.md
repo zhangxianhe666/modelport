@@ -1,15 +1,30 @@
-# ModelPort 模型港
+# Fremix — 免费用全球高质量大模型
 
-> 一个本地端口，聚齐几十家免费 / 赠送额度的模型；三套协议（OpenAI / Anthropic / Gemini）同一入口；
+> **Free + Mix**：一个本地端口，聚齐几十家免费 / 赠送额度的模型；三套协议（OpenAI / Anthropic / Gemini）同一入口；
 > 额度耗尽自动换模型，调用方无感。Electron 打包，用户不需要自己装 Node。
+>
+> 旧名 ModelPort（`modelport/auto`、`X-ModelPort-*`、`~/.modelport`、`MODELPORT_*` 环境变量）继续兼容。
 
 ## 界面
 
-深色面板，配色参考 Crypgo（shadcn）：`#000510` 底 + 薄荷绿 `#99E39E` 主色 + 青 `#1DC8CD` 次强调。
-供应商卡片**固定同高**（198px，说明文字 2 行截断、底栏吸底），点开后在原行横向铺满显示详情；
-绿色描边 + 光点 = 实测可用，失败卡片直接用红色提示条写明原因。
+**暗色 / 浅色双主题**，侧栏底部一键切换并记住选择（首次打开默认暗色）。视觉用「墨蓝 + 蓝青渐变 + 金色品牌点缀」：实色分层、高对比文字、清晰淡网格背景，没有大面积极光模糊与毛玻璃；Logo 为金色鹿头图标（`renderer/logo.png`，应用图标在 `build/icon.icns|ico|png`）。
 
-![面板](docs/preview-dark.png)
+左侧菜单分六个页面，选中项带**磁吸滑块**（指针靠近时滑块与菜单项都会被轻微吸过去，切换时弹簧回弹）：
+
+| 菜单 | 内容 |
+|---|---|
+| 仪表盘 | 环形可用度、核心指标（可用 / 已配置 / 待配置 / 聚合模型）、供应商矩阵、状态分布、协议通道 |
+| 模型卡片 | 供应商卡片网格（筛选 / 展开配置 / 检测） |
+| 统一 API | 三套协议 BaseURL + 自动路由模型名 + **访问密钥**（可选） |
+| 路由策略 | 自动降级、只走已验证、启动检测、冷却时间、尝试预算 |
+| 试跑 | 选模型发一句话，看实际路由与尝试链 |
+| 运行日志 | 网关启动、检测与路由切换记录 |
+
+供应商卡片**固定同高**（208px，说明文字 2 行截断、底栏吸底），点开后在原行横向铺满显示详情；绿色描边 + 光点 = 实测可用，失败卡片直接用红色提示条写明原因。
+
+![暗色 · 仪表盘](docs/preview-fremix-dark.png)
+
+![浅色 · 仪表盘](docs/preview-fremix-light.png)
 
 ## 它解决什么问题
 
@@ -19,13 +34,13 @@
 2. **到底能不能用**——填了 Key 不等于能用，模型可能下线、免费额度可能取消；
 3. **用到一半断掉**——免费额度有日限，Claude Code / WorkBuddy 正干着活，上游 429 了，整条链路就废了。
 
-ModelPort 把这三件事摆在同一个面板里：**卡片直达 Key 页面、绿色代表实测可用、路由器在配额耗尽时自动换下一个模型**。
+Fremix 把这三件事摆在同一个面板里：**卡片直达 Key 页面、绿色代表实测可用、路由器在配额耗尽时自动换下一个模型**。
 
 ## 核心能力
 
 ### 1. 免费模型货架
 
-24 家供应商、75 个目录内模型（OpenCode 免费池与 AMD / OpenRouter 的模型在运行时自动发现），全部带真实的 Key 申请链接。点卡片就跳转对应页面。
+24 家供应商、80+ 个目录内模型（OpenCode 免费池与 AMD / OpenRouter 的模型在运行时自动发现），全部带真实的 Key 申请链接。点卡片就跳转对应页面。
 
 **状态只有两种颜色**：
 
@@ -49,8 +64,8 @@ ModelPort 把这三件事摆在同一个面板里：**卡片直达 Key 页面、
 OpenCode 的免费模型只对 OpenCode 客户端自己开放，其它客户端拿 key 直连一律 403。所以这一家不是普通供应商，而是**内置桥**：
 
 - 后台自动找 opencode 运行时，顺序是：`MODELPORT_OPENCODE_BIN` → 数据目录 → `~/.opencode/bin` → **OC Ferry 的 runtime 目录** → `PATH`
-- 都没有时，卡片上会出现「准备运行时」，点了才下载（平台二进制，约 60–170MB），只解包到 ModelPort 的数据目录，不碰你已有的安装
-- 起来之后按 **价格全为 0** 筛免费模型（名字里带 `free` 不算数，`deprecated` 直接排除），模型清单实时同步进目录，可用 `opencode/<模型 ID>` 或 `modelport/auto`
+- 都没有时，卡片上会出现「准备运行时」，点了才下载（平台二进制，约 60–170MB），只解包到 Fremix 的数据目录，不碰你已有的安装
+- 起来之后按 **价格全为 0** 筛免费模型（名字里带 `free` 不算数，`deprecated` 直接排除），模型清单实时同步进目录，可用 `opencode/<模型 ID>` 或 `fremix/auto`
 - 端口不写死：启动前先探 `127.0.0.1:41980`（OC Ferry）和 `127.0.0.1:4096`（已在跑的 opencode），有就复用并读它的 `api-key`；没有再自己挑一个空闲端口
 - 不需要填 Key，也不需要注册
 
@@ -78,12 +93,20 @@ OpenCode 的免费模型只对 OpenCode 客户端自己开放，其它客户端�
 | Anthropic 原生 | `http://127.0.0.1:4310` | Claude Code、Anthropic SDK（走 `/v1/messages`） |
 | Gemini 原生 | `http://127.0.0.1:4310` | Gemini CLI / SDK（走 `/v1beta/models/…:generateContent`） |
 
-模型名统一填 `modelport/auto`。想指定也行：`groq/llama-3.3-70b-versatile`、`gemini/gemini-2.5-flash`。
+模型名统一填 `fremix/auto`（旧名 `modelport/auto` 等价）。想指定也行：`groq/llama-3.3-70b-versatile`、`gemini/gemini-2.5-flash`。
+
+**访问密钥（可选，在「统一 API」页）**：默认不校验，本机任何程序都能直接调用网关。点「生成 Key」会得到 `fmx-` 前缀的密钥（加密落盘，列表只显示掩码，可随时复制 / 停用 / 删除）；打开「要求请求携带 Key」后，请求必须带以下任一形式才会放行：
+
+| 协议 | 携带方式 |
+|---|---|
+| OpenAI | `Authorization: Bearer fmx-…` |
+| Anthropic | `x-api-key: fmx-…` |
+| Gemini | `x-goog-api-key: fmx-…` 或 `?key=fmx-…` |
 
 ### 3. 配额耗尽自动切换
 
 ```
-调用方 ──► modelport/auto
+调用方 ──► fremix/auto
               ├─ 候选 1  groq        → 429 quota exceeded  ✗ 进入冷却
               ├─ 候选 2  cerebras    → 200 OK             ✓ 返回
               └─ 候选 3  zhipu       （未用到）
@@ -91,7 +114,7 @@ OpenCode 的免费模型只对 OpenCode 客户端自己开放，其它客户端�
 
 - 识别 **429 / 402 / 403(quota) / 5xx / 模型下线 / 鉴权失败**，逐条降级
 - 命中限流后按 `Retry-After` 或规则冷却，避免反复撞墙
-- 响应头告诉你真实路由：`X-ModelPort-Provider` / `X-ModelPort-Model` / `X-ModelPort-Attempts`
+- 响应头告诉你真实路由：`X-Fremix-Provider` / `X-Fremix-Model` / `X-Fremix-Attempts`（旧头 `X-ModelPort-*` 同时保留）
 - 即使你显式指定了某个模型，它挂了也会接到全局链上继续跑（可在面板关掉）
 
 ### 4. 零依赖运行
@@ -114,20 +137,20 @@ npm run server
 
 1. 打开面板 → 点任意卡片 → 跳到该平台申请 Key
 2. 点卡片右下角 `⋯` → 粘贴 Key → **保存** → **检测这个**
-3. 卡片变绿 → 顶部「BaseURL」区复制 OpenAI BaseURL
-4. WorkBuddy / Claude Code 里填这个 BaseURL + 模型名 `modelport/auto`
+3. 卡片变绿 → 左侧「统一 API」复制 OpenAI BaseURL（需要鉴权就去同一页生成访问 Key）
+4. WorkBuddy / Claude Code 里填这个 BaseURL + 模型名 `fremix/auto`
 
 ### 接进 WorkBuddy
 
-`~/.workbuddy/models.json` 里加一条（`apiKey` 随便填非空，网关不校验）：
+`~/.workbuddy/models.json` 里加一条（网关默认不校验，`apiKey` 填任意非空值；若在面板开启了「要求请求携带 Key」，这里就填生成的 `fmx-…`）：
 
 ```json
 {
-  "id": "modelport-auto",
-  "name": "ModelPort Auto",
+  "id": "fremix-auto",
+  "name": "Fremix Auto",
   "baseUrl": "http://127.0.0.1:4310/v1",
   "apiKey": "local",
-  "model": "modelport/auto"
+  "model": "fremix/auto"
 }
 ```
 
@@ -136,15 +159,15 @@ npm run server
 ```bash
 curl http://127.0.0.1:4310/v1/chat/completions \
   -H "Content-Type: application/json" \
-  -d '{"model":"modelport/auto","messages":[{"role":"user","content":"你好"}]}'
+  -d '{"model":"fremix/auto","messages":[{"role":"user","content":"你好"}]}'
 
 # Anthropic 格式
 curl http://127.0.0.1:4310/v1/messages \
   -H "Content-Type: application/json" \
-  -d '{"model":"modelport/auto","max_tokens":128,"messages":[{"role":"user","content":"你好"}]}'
+  -d '{"model":"fremix/auto","max_tokens":128,"messages":[{"role":"user","content":"你好"}]}'
 
 # Gemini 格式
-curl "http://127.0.0.1:4310/v1beta/models/modelport/auto:generateContent" \
+curl "http://127.0.0.1:4310/v1beta/models/fremix/auto:generateContent" \
   -H "Content-Type: application/json" \
   -d '{"contents":[{"role":"user","parts":[{"text":"你好"}]}]}'
 ```
@@ -194,7 +217,7 @@ renderer/              控制面板（无框架，原生 DOM）
 - 服务只监听 `127.0.0.1`，不对局域网开放
 - 供应商 Key 用 AES-256-GCM 加密存盘，主密钥在数据目录（`master.key`，权限 0600）；Electron 下再套一层系统 `safeStorage`
 - `config.json` 里看不到明文 Key（已由测试覆盖）
-- 面板管理接口需要每次启动生成的随机令牌，页面自带；网关 `/v1` 端点为方便本地客户端**不做鉴权**
+- 面板管理接口需要每次启动生成的随机令牌，页面自带；网关 `/v1` 端点默认**不做鉴权**，可在「统一 API」页生成访问密钥并打开「要求请求携带 Key」强制校验
 - 密钥只在网关进程内存里出现，日志与 API 只回显掩码
 
 **提醒**：免费额度由各平台单方面决定，可能随时变更；把免费额度转给第三方客户端使用是否合规，取决于各平台条款，请自行判断。本项目定位是个人学习与本地工具，不建议做生产依赖。
@@ -205,20 +228,22 @@ renderer/              控制面板（无框架，原生 DOM）
 npm run smoke
 ```
 
-18 项冒烟测试，不联网（本地 mock 上游），覆盖：OpenAI 入站、配额耗尽降级、显式模型降级、Anthropic 入站与 usage 映射、Gemini 入站、真流式 SSE、Anthropic 流式事件、检测状态区分、密钥加密落盘、模型别名暴露。
+冒烟测试不联网（本地 mock 上游），覆盖：OpenAI 入站、配额耗尽降级、显式模型降级、Anthropic 入站与 usage 映射、Gemini 入站、真流式 SSE、Anthropic 流式事件、检测状态区分、密钥加密落盘、`fremix/*` 与旧别名、访问密钥生成 / 三种携带方式鉴权 / 停用 / 删除。另有路由（54 项）、信封工具调用（24 项）、OpenCode 桥（15 项）、模型发现四套单测，`npm run smoke` 一次跑完。
 
 ## 下载安装
 
-三端安装包随 tag 自动构建，直接到 [Releases](https://github.com/zhangxianhe666/modelport/releases) 下载：
+三端安装包随 tag 自动构建，直接到 [Releases](https://github.com/zhangxianhe666/modelport/releases) 下载（以 Release 页实际文件名为准）：
 
 | 平台 | 文件 |
 |---|---|
-| macOS（Apple 芯片） | `ModelPort-0.1.0-mac-arm64.dmg`（或同名 `.zip`） |
-| macOS（Intel） | `ModelPort-0.1.0-mac-x64.dmg`（或同名 `.zip`） |
-| Windows x64 | `ModelPort-0.1.0-win-x64.exe`（NSIS 安装包，可选安装目录） |
-| Linux x64 | `ModelPort-0.1.0-linux-x86_64.AppImage` / `ModelPort-0.1.0-linux-amd64.deb` |
+| macOS（Apple 芯片） | `Fremix-2.0.0-mac-arm64.dmg`（或同名 `.zip`） |
+| macOS（Intel） | `Fremix-2.0.0-mac-x64.dmg`（或同名 `.zip`） |
+| Windows x64 | `Fremix-2.0.0-win-x64.exe`（NSIS 安装包，可选安装目录） |
+| Linux x64 | `Fremix-2.0.0-linux-*.AppImage` / `Fremix-2.0.0-linux-*.deb` |
 
-产物自带 Electron 运行时，用户机器无需 Node / Python。macOS 未做公证与签名，首次打开需右键「打开」（或 `xattr -dr com.apple.quarantine /Applications/ModelPort.app`）。
+产物自带 Electron 运行时，用户机器无需 Node / Python。macOS 未做公证与签名，首次打开需右键「打开」（或 `xattr -dr com.apple.quarantine /Applications/Fremix.app`）。
+
+> v0.1.0 的旧安装包仍以 `ModelPort-` 命名并保留在旧 Release 中；自 v2.0.0 起品牌统一为 Fremix，使用鹿头图标，产物名为 `Fremix-<版本>-<平台>-<架构>.<扩展名>`。
 
 ## 打包
 
@@ -238,11 +263,11 @@ npm run pack:linux    # release/ 下产出 AppImage + deb
 
 | 平台 | 路径 |
 |---|---|
-| macOS | `~/Library/Application Support/ModelPort` |
-| Windows | `%APPDATA%\ModelPort` |
-| 独立运行 | `~/.modelport`（可用 `MODELPORT_DATA_DIR` 覆盖） |
+| macOS | `~/Library/Application Support/Fremix` |
+| Windows | `%APPDATA%\Fremix` |
+| 独立运行 | `~/.fremix`（旧 `~/.modelport` 存在且 `~/.fremix` 不存在时继续沿用；可用 `FREMIX_DATA_DIR` / `MODELPORT_DATA_DIR` 覆盖） |
 
-内含 `config.json`、`master.key`、`status.json`（上次检测结果）。
+内含 `config.json`（含加密后的供应商 Key 与访问密钥）、`master.key`、`status.json`（上次检测结果）。Electron 首次启动会从旧的 `ModelPort` 目录自动复制一份核心配置（不含大体积运行时），老用户不用重新填 Key。
 
 ## License
 

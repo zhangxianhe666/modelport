@@ -1,16 +1,17 @@
 'use strict';
 const electron = require('electron');
 const { app, BrowserWindow, Tray, Menu, nativeImage, shell, clipboard, safeStorage } = electron;
+const fs = require('fs');
 const path = require('path');
 const { createApp } = require('../server/server');
 
 if (!app) {
-  console.error('[ModelPort] 未检测到 Electron 运行时。请用 `npm start` 或打包后的应用启动；');
-  console.error('[ModelPort] 若在终端里看到本提示，检查是否设置了 ELECTRON_RUN_AS_NODE=1。');
+  console.error('[Fremix] 未检测到 Electron 运行时。请用 `npm start` 或打包后的应用启动；');
+  console.error('[Fremix] 若在终端里看到本提示，检查是否设置了 ELECTRON_RUN_AS_NODE=1。');
   process.exit(1);
 }
 
-app.setName('ModelPort');
+app.setName('Fremix');
 if (process.platform === 'darwin') app.dock?.setIcon?.(nativeImage.createEmpty());
 
 let win = null;
@@ -19,8 +20,23 @@ let appServer = null;
 let basePort = 0;
 let quitting = false;
 
+/** 从旧版 ModelPort 数据目录迁一份核心配置（密钥 / 状态），不动大体积的运行时目录 */
+function migrateLegacyData(dataDir) {
+  try {
+    const legacy = path.join(app.getPath('appData'), 'ModelPort');
+    if (path.resolve(legacy) === path.resolve(dataDir)) return;
+    if (fs.existsSync(path.join(dataDir, 'config.json')) || !fs.existsSync(legacy)) return;
+    fs.mkdirSync(dataDir, { recursive: true });
+    for (const f of ['config.json', 'config.json.bak', 'master.key', 'status.json']) {
+      const src = path.join(legacy, f);
+      if (fs.existsSync(src)) fs.copyFileSync(src, path.join(dataDir, f));
+    }
+  } catch { /* 迁移失败不阻塞启动 */ }
+}
+
 async function startServer() {
   const dataDir = app.getPath('userData');
+  migrateLegacyData(dataDir);
   appServer = createApp({ dataDir, safeStorage, host: '127.0.0.1' });
   try {
     basePort = await appServer.listen();
@@ -38,12 +54,12 @@ function openPanel() {
     return;
   }
   win = new BrowserWindow({
-    width: 1240,
-    height: 860,
-    minWidth: 980,
+    width: 1320,
+    height: 880,
+    minWidth: 1020,
     minHeight: 640,
-    title: 'ModelPort 模型港',
-    backgroundColor: '#000510',
+    title: 'Fremix — 免费用全球高质量大模型',
+    backgroundColor: '#080B14',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -78,8 +94,8 @@ function openPanel() {
 function buildTray() {
   // macOS 支持纯文字托盘项；Windows/Linux 用空图标 + tooltip
   tray = new Tray(nativeImage.createEmpty());
-  tray.setToolTip('ModelPort 模型港');
-  if (process.platform === 'darwin') tray.setTitle('MP');
+  tray.setToolTip('Fremix — 免费用全球高质量大模型');
+  if (process.platform === 'darwin') tray.setTitle('FM');
   tray.on('click', openPanel);
 
   const menu = Menu.buildFromTemplate([

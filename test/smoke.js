@@ -211,10 +211,89 @@ async function main() {
     assert.ok(models.data.some((m) => m.id === 'cerebras/llama3.1-8b'));
   });
 
+  /* 10. fremix 模型别名 */
+  const rAlias = await fetch(`${gw}/v1/chat/completions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'fremix/auto', messages: [{ role: 'user', content: 'hi' }] })
+  });
+  check('fremix/auto 与旧名 modelport/auto 等价', () => {
+    assert.equal(rAlias.status, 200);
+    assert.equal(rAlias.headers.get('x-fremix-provider'), 'cerebras');
+  });
+  const models2 = await fetch(`${gw}/v1/models`).then((x) => x.json());
+  check('/v1/models 同时列出 fremix/* 与旧别名', () => {
+    assert.ok(models2.data.some((m) => m.id === 'fremix/auto'));
+    assert.ok(models2.data.some((m) => m.id === 'modelport/auto'));
+  });
+
+  /* 11. 访问密钥：生成 / 校验 / 停用 / 删除 */
+  const created = await admin('/api/keys', { name: '测试 Key' });
+  check('可生成 fmx- 前缀的访问密钥', () => {
+    assert.ok(created.ok && /^fmx-[A-Za-z0-9_-]{16,}$/.test(created.key));
+    assert.equal(created.keys.length, 1);
+    assert.ok(created.keys[0].mask && !created.keys[0].mask.includes(created.key.slice(10)));
+  });
+  check('密钥列表不落明文', () => {
+    const raw = fs.readFileSync(path.join(dataDir, 'config.json'), 'utf8');
+    assert.ok(!raw.includes(created.key));
+  });
+  const snapKeys = await admin('/api/state');
+  check('面板状态暴露密钥列表与鉴权开关', () => {
+    assert.ok(Array.isArray(snapKeys.keys));
+    assert.equal(snapKeys.auth.requireKey, false);
+  });
+
+  await admin('/api/settings', { requireKey: true });
+  const noKey = await fetch(`${gw}/v1/models`);
+  check('开启校验后不带 Key 的请求被拒绝(401)', () => assert.equal(noKey.status, 401));
+  const badKey = await fetch(`${gw}/v1/models`, { headers: { Authorization: 'Bearer fmx-wrong' } });
+  check('错误 Key 被拒绝(401)', () => assert.equal(badKey.status, 401));
+
+  const withBearer = await fetch(`${gw}/v1/models`, { headers: { Authorization: `Bearer ${created.key}` } });
+  check('OpenAI 方式 Bearer 携带正确 Key 放行', () => assert.equal(withBearer.status, 200));
+  const withXApiKey = await fetch(`${gw}/v1/messages`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-api-key': created.key },
+    body: JSON.stringify({ model: 'fremix/auto', max_tokens: 32, messages: [{ role: 'user', content: 'hi' }] })
+  });
+  check('Anthropic 方式 x-api-key 携带正确 Key 放行', () => assert.equal(withXApiKey.status, 200));
+  const withGoog = await fetch(`${gw}/v1beta/models`, { headers: { 'x-goog-api-key': created.key } });
+  check('Gemini 方式 x-goog-api-key 携带正确 Key 放行', () => assert.equal(withGoog.status, 200));
+  const withQuery = await fetch(`${gw}/v1beta/models?key=${created.key}`);
+  check('Gemini 方式 ?key= 携带正确 Key 放行', () => assert.equal(withQuery.status, 200));
+
+  const unauthAnthropic = await fetch(`${gw}/v1/messages`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'fremix/auto', max_tokens: 32, messages: [{ role: 'user', content: 'hi' }] })
+  });
+  const unauthBody = await unauthAnthropic.json();
+  check('Anthropic 401 返回 authentication_error 结构', () => {
+    assert.equal(unauthAnthropic.status, 401);
+    assert.equal(unauthBody.error.type, 'authentication_error');
+  });
+
+  const revealed = await admin(`/api/keys/${created.item.id}/reveal`, {});
+  check('面板可重新取出完整 Key', () => assert.equal(revealed.key, created.key));
+
+  await admin(`/api/keys/${created.item.id}`, { enabled: false });
+  const disabledUse = await fetch(`${gw}/v1/models`, { headers: { Authorization: `Bearer ${created.key}` } });
+  check('停用后的 Key 不再放行', () => assert.equal(disabledUse.status, 401));
+
+  const delRes = await fetch(`${gw}/api/keys/${created.item.id}`, {
+    method: 'DELETE',
+    headers: { 'x-mp-token': app.adminToken }
+  }).then((x) => x.json());
+  check('可删除访问密钥', () => assert.equal(delRes.keys.length, 0));
+  await admin('/api/settings', { requireKey: false });
+  const offAgain = await fetch(`${gw}/v1/models`);
+  check('关闭校验后恢复免 Key 调用', () => assert.equal(offAgain.status, 200));
+
   await app.close();
   mock.server.close();
 
-  console.log('ModelPort 冒烟测试\n');
+  console.log('Fremix 冒烟测试\n');
   console.log(results.join('\n'));
   const failed = results.filter((x) => x.startsWith('  ✗')).length;
   console.log(`\n${failed ? '失败 ' + failed + ' 项' : '全部通过'}`);
